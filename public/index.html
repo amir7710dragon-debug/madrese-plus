@@ -1,0 +1,408 @@
+
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>مدرسه پلاس</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1220;color:#fff;font-family:Tahoma,Arial}
+header{padding:20px;background:#172640;display:flex;justify-content:space-between;align-items:center}
+h1{font-size:23px;margin:0}
+main{max-width:1100px;margin:auto;padding:16px}
+.card{background:#172438;border:1px solid #30415b;border-radius:15px;padding:17px;margin-bottom:15px}
+input{width:100%;padding:13px;border-radius:9px;border:1px solid #40516a;background:#0c1728;color:white;margin:8px 0}
+button{border:0;border-radius:9px;padding:12px 15px;background:#397df5;color:white;font-weight:bold;margin:4px;cursor:pointer}
+button:disabled{opacity:.5}
+.green{background:#15966c}
+.red{background:#bd4052}
+.gray{background:#34445c}
+.hidden{display:none!important}
+.grid{display:grid;grid-template-columns:2fr 1fr;gap:15px}
+.people{display:flex;flex-direction:column;gap:8px}
+.person{background:#0d192b;padding:11px;border-radius:9px}
+#chat{height:240px;overflow:auto;display:flex;flex-direction:column;gap:8px}
+.message{background:#263b59;padding:10px;border-radius:10px;overflow-wrap:anywhere}
+.message b{color:#9fc4ff}
+.videos{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}
+.tile{background:#08101d;min-height:140px;border-radius:12px;position:relative;overflow:hidden;display:grid;place-items:center}
+.tile video{width:100%;height:100%;min-height:140px;object-fit:cover}
+.tile span{position:absolute;bottom:7px;right:7px;background:#0009;padding:5px;border-radius:5px}
+.status{color:#f3c76a;font-size:13px;margin:8px}
+@media(max-width:700px){.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+<h1>🎓 مدرسه پلاس</h1>
+<span>سازنده: امیر محمد علیزاده</span>
+</header>
+
+<main>
+<section id="login" class="card">
+<h2>ورود به کلاس</h2>
+<input id="name" placeholder="نام و نام خانوادگی">
+<input id="code" placeholder="کد ورود" inputmode="numeric">
+<button id="join">ورود به کلاس</button>
+<p id="error" class="status"></p>
+</section>
+
+<section id="classroom" class="hidden">
+<div class="card">
+<h2 id="welcome">کلاس آنلاین</h2>
+<span id="online">۰ نفر حاضر</span>
+<button class="gray" id="leave">خروج</button>
+</div>
+
+<div class="grid">
+<div>
+<section class="card">
+<h3>📹 تماس صوتی و تصویری</h3>
+<div id="videos" class="videos">
+<div>برای اتصال، دکمه زیر را بزنید.</div>
+</div>
+<button class="green" id="connect">اتصال به تماس</button>
+<button class="gray" id="mic" disabled>میکروفون</button>
+<button class="gray" id="camera" disabled>دوربین</button>
+<button class="red" id="disconnect" disabled>قطع تماس</button>
+<button class="gray" id="request">درخواست صحبت</button>
+<p id="mediaStatus" class="status"></p>
+</section>
+
+<section class="card">
+<h3>💬 گفت‌وگوی کلاس</h3>
+<div id="chat"></div>
+<input id="message" placeholder="پیامت را بنویس..." disabled>
+<button id="send" disabled>ارسال پیام</button>
+<p id="chatStatus" class="status">چت توسط معلم کنترل می‌شود.</p>
+</section>
+</div>
+
+<div>
+<section class="card">
+<h3>👥 اعضای کلاس</h3>
+<div id="people" class="people"></div>
+</section>
+
+<section class="card hidden" id="teacherPanel">
+<h3>👨‍🏫 پنل معلم</h3>
+<button class="green" id="chatToggle">فعال کردن چت</button>
+<h3>درخواست‌های صحبت</h3>
+<div id="queue"></div>
+</section>
+</div>
+</div>
+</section>
+</main>
+
+<script src="/socket.io/socket.io.js"></script>
+<script type="module">
+import {Room,RoomEvent,Track} from
+'https://esm.sh/livekit-client@2.9.6';
+
+const $=id=>document.getElementById(id);
+let me=null,socket=null,state=null,room=null;
+let micOn=false,camOn=false,connected=false;
+let messagesLoaded=false;
+
+function safe(s){
+ return String(s).replace(/[&<>"']/g,c=>({
+ '&':'&amp;','<':'&lt;','>':'&gt;',
+ '"':'&quot;',"'":'&#39;'
+ }[c]));
+}
+
+function status(s){$('mediaStatus').textContent=s;}
+
+$('join').onclick=async()=>{
+ $('error').textContent='';
+ $('join').disabled=true;
+ try{
+  const r=await fetch('/api/join',{
+   method:'POST',
+   headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({
+    name:$('name').value,
+    code:$('code').value
+   })
+  });
+  const d=await r.json();
+  if(!r.ok)throw Error(d.error);
+
+  me=d.person;
+  me.sessionId=d.sessionId;
+
+  $('login').classList.add('hidden');
+  $('classroom').classList.remove('hidden');
+  $('welcome').textContent='سلام '+me.name;
+
+  if(me.role==='teacher')
+   $('teacherPanel').classList.remove('hidden');
+
+  socket=io({auth:{sessionId:me.sessionId}});
+  socket.on('class-state',render);
+  socket.on('new-message',addMessage);
+
+  socket.on('media-permission-changed',async data=>{
+   if(connected){
+    status(data.canPublish?
+    'اجازه صحبت صادر شد.':'اجازه صحبت پایان یافت.');
+    await reconnect();
+   }
+   render(state);
+  });
+
+  socket.on('connect_error',e=>status(e.message));
+ }catch(e){
+  $('error').textContent=e.message||'خطا در ورود';
+ }finally{
+  $('join').disabled=false;
+ }
+};
+
+function render(s){
+ if(!s)return;
+ state=s;
+
+ if(!messagesLoaded){
+  $('chat').innerHTML='';
+  s.messages.forEach(addMessage);
+  messagesLoaded=true;
+ }
+
+ $('online').textContent=
+ s.people.filter(p=>p.online).length+' نفر حاضر';
+
+ $('people').innerHTML=s.people.map(p=>`
+ <div class="person">
+ ${safe(p.name)}
+ ${p.role==='teacher'?'👨‍🏫 معلم':''}
+ ${p.speaking?' 🎤 در حال صحبت':''}
+ ${p.waiting?' ⏳ در صف':''}
+ </div>`).join('');
+
+ $('chatStatus').textContent=
+ s.chatEnabled?'چت فعال است':'چت بسته است';
+
+ $('message').disabled=
+ !(me.role==='teacher'||s.chatEnabled);
+ $('send').disabled=$('message').disabled;
+
+ $('chatToggle').textContent=
+ s.chatEnabled?'بستن چت':'فعال کردن چت';
+
+ $('queue').innerHTML=s.queue.map(q=>`
+ <div class="person">
+ ${safe(q.name)}
+ <button data-approve="${q.id}"
+ ${s.speakers.length>=4?'disabled':''}>تأیید</button>
+ <button class="red" data-deny="${q.id}">رد</button>
+ </div>`).join('');
+
+ s.queue.forEach(q=>{
+  const a=document.querySelector('[data-approve="'+q.id+'"]');
+  const d=document.querySelector('[data-deny="'+q.id+'"]');
+  if(a)a.onclick=()=>socket.emit('approve-speaker',q.id);
+  if(d)d.onclick=()=>socket.emit('deny-speaker',q.id);
+ });
+
+ s.speakers.forEach(p=>{
+  const el=document.createElement('div');
+  el.className='person';
+  el.textContent='🎙 '+p.name;
+  if(me.role==='teacher'){
+   const b=document.createElement('button');
+   b.textContent='قطع صحبت';
+   b.className='red';
+   b.onclick=()=>socket.emit('stop-speaker',p.id);
+   el.appendChild(b);
+  }
+  $('queue').appendChild(el);
+ });
+
+ const hasPermission=s.speakers.some(p=>p.id===me.id);
+ const waiting=s.queue.some(p=>p.id===me.id);
+
+ $('request').disabled=
+ me.role==='teacher'||hasPermission||waiting;
+
+ $('request').textContent=
+ hasPermission?'اجازه صحبت داری':
+ waiting?'در انتظار تأیید':'درخواست صحبت';
+
+ $('connect').disabled=!s.videoReady;
+}
+
+function addMessage(m){
+ const el=document.createElement('div');
+ el.className='message';
+ el.innerHTML='<b>'+safe(m.name)+'</b><br>'+
+ safe(m.text);
+ $('chat').appendChild(el);
+ $('chat').scrollTop=$('chat').scrollHeight;
+}
+
+function send(){
+ const value=$('message').value.trim();
+ if(!value)return;
+ socket.emit('chat-message',value);
+ $('message').value='';
+}
+
+$('send').onclick=send;
+$('message').onkeydown=e=>{
+ if(e.key==='Enter')send();
+};
+
+$('chatToggle').onclick=()=>{
+ socket.emit('toggle-chat',!state.chatEnabled);
+};
+
+$('request').onclick=()=>{
+ socket.emit('request-speak');
+ status('درخواست برای معلم ارسال شد.');
+};
+
+function tile(id,name){
+ let el=document.getElementById('tile-'+id);
+ if(!el){
+  el=document.createElement('div');
+  el.className='tile';
+  el.id='tile-'+id;
+  el.innerHTML='<span>'+safe(name)+'</span>';
+  $('videos').appendChild(el);
+ }
+ return el;
+}
+
+function attach(track,participant){
+ const el=tile(participant.identity,
+ participant.name||participant.identity);
+ const video=track.attach();
+ video.autoplay=true;
+ video.playsInline=true;
+ if(track.kind===Track.Kind.Video)video.muted=true;
+ el.insertBefore(video,el.firstChild);
+}
+
+async function connectMedia(){
+ try{
+  $('connect').disabled=true;
+  status('در حال اتصال...');
+
+  const response=await fetch('/api/token',{
+   method:'POST',
+   headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({sessionId:me.sessionId})
+  });
+
+  const data=await response.json();
+  if(!response.ok)throw Error(data.error);
+
+  room=new Room({adaptiveStream:true,dynacast:true});
+
+  room.on(RoomEvent.TrackSubscribed,(track,pub,person)=>{
+   attach(track,person);
+  });
+
+  room.on(RoomEvent.TrackUnsubscribed,track=>{
+   track.detach().forEach(el=>el.remove());
+  });
+
+  room.on(RoomEvent.ParticipantConnected,p=>{
+   tile(p.identity,p.name||p.identity);
+  });
+
+  room.on(RoomEvent.ParticipantDisconnected,p=>{
+   document.getElementById('tile-'+p.identity)?.remove();
+  });
+
+  await room.connect(data.serverUrl,data.token);
+  connected=true;
+
+  room.remoteParticipants.forEach(p=>{
+   p.trackPublications.forEach(pub=>{
+    if(pub.track)attach(pub.track,p);
+   });
+  });
+
+  if(data.canPublish){
+   await room.localParticipant.setMicrophoneEnabled(true);
+   micOn=true;
+  }
+
+  tile(me.id,me.name);
+  $('connect').classList.add('hidden');
+  $('disconnect').disabled=false;
+  updateButtons();
+
+  status(data.canPublish?
+   'به تماس وصل شدی.':
+   'وصل شدی؛ منتظر اجازه معلم هستی.');
+
+ }catch(e){
+  status(e.message);
+  $('connect').disabled=false;
+ }
+}
+
+async function reconnect(){
+ if(room){
+  await room.disconnect();
+  room=null;
+  connected=false;
+ }
+ await connectMedia();
+}
+
+function updateButtons(){
+ $('mic').disabled=!connected;
+ $('camera').disabled=!connected;
+ $('mic').textContent=micOn?'خاموش کردن میکروفون':'روشن کردن میکروفون';
+ $('camera').textContent=camOn?'خاموش کردن دوربین':'روشن کردن دوربین';
+}
+
+$('connect').onclick=connectMedia;
+
+$('mic').onclick=async()=>{
+ if(!room)return;
+ try{
+  await room.localParticipant.setMicrophoneEnabled(!micOn);
+  micOn=!micOn;
+  updateButtons();
+ }catch(e){status('دسترسی میکروفون را بررسی کن.');}
+};
+
+$('camera').onclick=async()=>{
+ if(!room)return;
+ try{
+  await room.localParticipant.setCameraEnabled(!camOn);
+  camOn=!camOn;
+  updateButtons();
+ }catch(e){status('دسترسی دوربین را بررسی کن.');}
+};
+
+$('disconnect').onclick=async()=>{
+ if(room)await room.disconnect();
+ room=null;
+ connected=false;
+ micOn=false;
+ camOn=false;
+ $('videos').innerHTML='تماس قطع شد.';
+ $('connect').classList.remove('hidden');
+ $('connect').disabled=false;
+ $('disconnect').disabled=true;
+ $('mic').disabled=true;
+ $('camera').disabled=true;
+ status('از تماس خارج شدی.');
+};
+
+$('leave').onclick=()=>{
+ if(room)room.disconnect();
+ if(socket)socket.disconnect();
+ location.reload();
+};
+</script>
+</body>
+</html>
